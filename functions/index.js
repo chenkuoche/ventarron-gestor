@@ -764,6 +764,19 @@ function escapeHtml(text) {
 }
 
 /**
+ * Firma determinística ligera (FNV-1a 32-bit) para confirmar ejecución real de JS en la web
+ */
+function computeFormProof(ts, email, duration) {
+    const raw = `vtr:${ts}:${String(email || "").trim().toLowerCase()}:${Number(duration).toFixed(2)}:montevideo`;
+    let hash = 2166136261;
+    for (let i = 0; i < raw.length; i++) {
+        hash ^= raw.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0).toString(16);
+}
+
+/**
  * Filtro heurístico de firmas de spam conocidas usadas por redes de bots
  */
 function isKnownSpam(name, email, message) {
@@ -778,7 +791,14 @@ function isKnownSpam(name, email, message) {
     if (/kaixo,?\s*zure\s*prezioa/i.test(combined)) return true;
     if (/zure\s*prezioa\s*jakin/i.test(combined)) return true;
 
-    // 3. Spam típico de SEO, cripto o enlaces promocionales no deseados
+    // 3. Bots de list-bombing / suscripción falsa a newsletter
+    if (/confirm(?:ar)?\s+(?:my|mi)\s+subscrip(?:tion|ci[oó]n)/i.test(combined)) return true;
+    if (/(?:hear\s+more\s+about|subscribe\s+to|sign\s+up\s+for)\s+(?:your\s+)?newsletter/i.test(combined)) return true;
+    if (/\bnewsletter\b/i.test(combined) && /\b(?:confirm|subscrip|subscribe|sign\s*up)\b/i.test(combined)) return true;
+    if (/please\s+confirm\s+my\s+(?:email|subscription|registration)/i.test(combined)) return true;
+    if (/por\s+favor,?\s*confirma(?:r)?\s+mi\s+(?:suscripci[oó]n|correo)/i.test(combined)) return true;
+
+    // 4. Spam típico de SEO, cripto o enlaces promocionales no deseados
     if (/(?:seo|backlink|guest post|ranking|crypto|bitcoin|forex)/i.test(combined)) return true;
     if (/(?:https?:\/\/|www\.)\S+/i.test(message) && !/(?:instagram|facebook|wa\.me)/i.test(message)) return true;
 
@@ -864,37 +884,60 @@ exports.contactForm = onRequest(
         }
 
         try {
-            const { name, email, message, lang, recaptchaToken, company, duration } = req.body || {};
+            const { name, email, message, lang, recaptchaToken, company, duration, pageAge, ts, proof } = req.body || {};
             const isEn = lang === "en";
             const clientIp = req.ip || req.headers["x-forwarded-for"] || "";
+            const contentType = String(req.headers["content-type"] || "").toLowerCase();
+            const formHeader = String(req.headers["x-ventarron-form"] || "");
+
+            const trimmedName = typeof name === "string" ? name.trim() : "";
+            const trimmedEmail = typeof email === "string" ? email.trim() : "";
+            const trimmedMessage = typeof message === "string" ? message.trim() : "";
 
             // Mensaje de éxito estándar para respuestas silenciosas a bots
             const genericSuccessMsg = isEn
                 ? "Message sent successfully! We will get back to you soon."
                 : "¡Mensaje enviado con éxito! Te responderemos pronto.";
 
-            // 1. CAPA 1: Trampa invisible (Honeypot)
-            // Si el campo oculto "company" contiene texto, es indudablemente un bot.
-            if (typeof company === "string" && company.trim().length > 0) {
-                logger.warn("Bot bloqueado por trampa Honeypot:", { ip: clientIp, name, email, company });
+            // 0. CAPA 0: Bloquear envíos HTTP directos sin JavaScript (Content-Type JSON y encabezado JS obligatorios)
+            if (!contentType.includes("application/json")) {
+                logger.warn("Bot bloqueado por Content-Type inválido (envío directo sin JS):", { ip: clientIp, contentType, name: trimmedName, email: trimmedEmail });
                 return res.status(200).json({ success: true, message: genericSuccessMsg });
             }
 
-            // 2. CAPA 2: Control de tiempo de llenado (Time-to-submit)
-            // Un humano tarda al menos 2.5 segundos en escribir nombre, correo y mensaje.
-            // Si duration viene reportada y es menor a 2.5s, o es un valor anómalo, se descarta silenciosamente.
-            if (typeof duration === "number" && duration < 2.5) {
-                logger.warn("Bot bloqueado por tiempo de envío instantáneo (< 2.5s):", { ip: clientIp, duration, name, email });
+            if (formHeader !== "v2") {
+                logger.warn("Bot bloqueado por ausencia de encabezado JS:", { ip: clientIp, formHeader, name: trimmedName, email: trimmedEmail });
+                return res.status(200).json({ success: true, message: genericSuccessMsg });
+            }
+
+            // 1. CAPA 1: Trampa invisible (Honeypot)
+            // Si el campo oculto "company" contiene texto, es indudablemente un bot.
+            if (typeof company === "string" && company.trim().length > 0) {
+                logger.warn("Bot bloqueado por trampa Honeypot:", { ip: clientIp, name: trimmedName, email: trimmedEmail, company });
+                return res.status(200).json({ success: true, message: genericSuccessMsg });
+            }
+
+            // 2. CAPA 2: Control obligatorio de tiempo de llenado, permanencia en página y firma JS
+            // Un humano tarda al menos 2.5 segundos en interactuar con el formulario.
+            // Si falta duration/pageAge o es menor a 2.5s, o la firma JS no coincide, se descarta silenciosamente.
+            if (typeof duration !== "number" || !Number.isFinite(duration) || duration < 2.5) {
+                logger.warn("Bot bloqueado por tiempo de envío inválido o instantáneo (< 2.5s):", { ip: clientIp, duration, name: trimmedName, email: trimmedEmail });
+                return res.status(200).json({ success: true, message: genericSuccessMsg });
+            }
+
+            if (typeof pageAge !== "number" || !Number.isFinite(pageAge) || pageAge < 2.5) {
+                logger.warn("Bot bloqueado por tiempo de permanencia insuficiente (< 2.5s):", { ip: clientIp, pageAge, name: trimmedName, email: trimmedEmail });
+                return res.status(200).json({ success: true, message: genericSuccessMsg });
+            }
+
+            if (typeof ts !== "number" || !Number.isFinite(ts) || typeof proof !== "string" || proof !== computeFormProof(ts, trimmedEmail, duration)) {
+                logger.warn("Bot bloqueado por firma JS inválida:", { ip: clientIp, ts, hasProof: Boolean(proof), name: trimmedName, email: trimmedEmail });
                 return res.status(200).json({ success: true, message: genericSuccessMsg });
             }
 
             // 3. CAPA 3: Detección heurística de firmas y textos de spambots
-            const trimmedName = typeof name === "string" ? name.trim() : "";
-            const trimmedEmail = typeof email === "string" ? email.trim() : "";
-            const trimmedMessage = typeof message === "string" ? message.trim() : "";
-
             if (isKnownSpam(trimmedName, trimmedEmail, trimmedMessage)) {
-                logger.warn("Bot bloqueado por firma de spam conocida:", { ip: clientIp, name: trimmedName, email: trimmedEmail, message: trimmedMessage });
+                logger.warn("Bot bloqueado por firma de spam conocida:", { ip: clientIp, name: trimmedName, email: trimmedEmail, submittedMessage: trimmedMessage });
                 return res.status(200).json({ success: true, message: genericSuccessMsg });
             }
 
@@ -1023,7 +1066,16 @@ exports.contactForm = onRequest(
                 });
             }
 
-            logger.info(`Consulta web enviada exitosamente para ${trimmedName} (${trimmedEmail}). ID: ${schoolResult.data?.id}`);
+            logger.info("Consulta web enviada exitosamente", {
+                ip: clientIp,
+                name: trimmedName,
+                email: trimmedEmail,
+                lang: isEn ? "en" : "es",
+                duration,
+                pageAge,
+                hasRecaptchaToken: Boolean(recaptchaToken),
+                resendId: schoolResult.data?.id
+            });
 
             // 9. Enviar acuse de recibo al visitante
             try {
