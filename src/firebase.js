@@ -1,4 +1,5 @@
 import { initializeApp } from "firebase/app";
+import { initializeAppCheck, ReCaptchaV3Provider } from "firebase/app-check";
 import { 
   getAuth, 
   GoogleAuthProvider, 
@@ -18,6 +19,19 @@ const firebaseConfig = {
 };
 
 const app = initializeApp(firebaseConfig);
+
+// Inicializar App Check ANTES de instanciar Firestore, Auth y Functions
+if (typeof window !== 'undefined') {
+    if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+        self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+    }
+    const recaptchaSiteKey = import.meta.env.VITE_RECAPTCHA_KEY || '6LftpzssAAAAAKTseEWaQigx2vpoehl02c5fmwGu';
+    initializeAppCheck(app, {
+        provider: new ReCaptchaV3Provider(recaptchaSiteKey),
+        isTokenAutoRefreshEnabled: true
+    });
+}
+
 export const auth = getAuth(app);
 export const functions = getFunctions(app);
 export { httpsCallable };
