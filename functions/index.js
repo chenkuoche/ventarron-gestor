@@ -1,6 +1,30 @@
-const { onCall, onRequest } = require("firebase-functions/v2/https");
+const { onCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { logger } = require("firebase-functions");
+
+const ADMIN_EMAILS = [
+    "escueladetangoventarron@gmail.com",
+    "chenkuoche@gmail.com"
+];
+
+/**
+ * Verifica que la llamada provenga de un administrador autorizado con correo verificado
+ */
+function assertAdmin(request) {
+    if (!request.auth) {
+        throw new HttpsError("unauthenticated", "Debes iniciar sesión para realizar esta acción.");
+    }
+    const email = String(request.auth.token?.email || "").toLowerCase().trim();
+    const emailVerified = request.auth.token?.email_verified === true;
+    if (!emailVerified || !ADMIN_EMAILS.includes(email)) {
+        logger.warn("Acceso administrativo denegado en Cloud Function:", {
+            uid: request.auth.uid,
+            email,
+            emailVerified
+        });
+        throw new HttpsError("permission-denied", "No tienes permisos de administrador.");
+    }
+}
 
 let dbInstance;
 function getDb() {
@@ -160,7 +184,7 @@ exports.sendEmail = onCall({
     enforceAppCheck: false,
     region: "us-central1"
 }, async (request) => {
-    if (!request.auth) throw new Error("unauthenticated", "Sin permisos.");
+    assertAdmin(request);
 
     const { to, subject, html } = request.data;
     const resend = getResend();
@@ -259,7 +283,7 @@ exports.triggerTestReminder = onCall({
     enforceAppCheck: false,
     region: "us-central1"
 }, async (request) => {
-    if (!request.auth) throw new Error("Sin permisos.");
+    assertAdmin(request);
 
     const { testEmail } = request.data;
     const resend = getResend();
@@ -301,7 +325,7 @@ exports.triggerTestReminder = onCall({
 exports.getPendingReminders = onCall({
     region: "us-central1"
 }, async (request) => {
-    if (!request.auth) throw new Error("Sin permisos.");
+    assertAdmin(request);
     try {
         const monthPrefix = request.data?.monthPrefix;
         const pending = await getStudentsToRemind(getDb(), monthPrefix);
@@ -332,7 +356,7 @@ exports.triggerManualReminders = onCall({
     timeoutSeconds: 300,
     region: "us-central1"
 }, async (request) => {
-    if (!request.auth) throw new Error("Sin permisos.");
+    assertAdmin(request);
     const resend = getResend();
 
     try {

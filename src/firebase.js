@@ -28,17 +28,25 @@ export const db = initializeFirestore(app, {
   localCache: persistentLocalCache()
 });
 
+export const ADMIN_EMAILS = [
+  'escueladetangoventarron@gmail.com',
+  'chenkuoche@gmail.com'
+];
+
+export const isAuthorizedAdminEmail = (email) =>
+  ADMIN_EMAILS.includes(String(email || '').toLowerCase().trim());
+
 export const googleProvider = new GoogleAuthProvider();
 
-// Solo sugerir la cuenta de administración
+// Permitir elegir entre las cuentas administradoras autorizadas
 googleProvider.setCustomParameters({
-  login_hint: 'escueladetangoventarron@gmail.com'
+  prompt: 'select_account'
 });
 
 export const loginWithGoogle = async () => {
     try {
         const result = await signInWithPopup(auth, googleProvider);
-        if (result.user.email !== 'escueladetangoventarron@gmail.com') {
+        if (!isAuthorizedAdminEmail(result.user?.email)) {
             await signOut(auth);
             throw new Error("No tienes permisos de administrador.");
         }

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { AppProvider, useAppContext } from './context/AppContext';
-import { auth, loginWithGoogle, logout } from './firebase';
+import { auth, loginWithGoogle, logout, isAuthorizedAdminEmail } from './firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   Users,
@@ -175,7 +175,7 @@ function App() {
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      if (currentUser && currentUser.email === 'escueladetangoventarron@gmail.com') {
+      if (currentUser && isAuthorizedAdminEmail(currentUser.email)) {
         setUser(currentUser);
       } else {
         setUser(null);
